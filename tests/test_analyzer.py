@@ -4,6 +4,8 @@ import sys
 import tempfile
 import threading
 import unittest
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 PROJECT_PARENT = Path(__file__).resolve().parents[1]
@@ -287,7 +289,7 @@ class AnalyzerTests(unittest.TestCase):
                 self.assertEqual(result["summary"]["different_byte_positions"], expected_changed)
                 self.assertEqual(result["summary"]["bytes_added_in_b"], expected_added)
                 self.assertEqual(result["summary"]["bytes_removed_from_a"], expected_removed)
-                with __import__("sqlite3").connect(db) as connection:
+                with closing(sqlite3.connect(db)) as connection:
                     ranges = connection.execute(
                         "SELECT start_offset, length, kind FROM diff_ranges ORDER BY start_offset"
                     ).fetchall()
