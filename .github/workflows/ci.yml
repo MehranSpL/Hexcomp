@@ -1,0 +1,146 @@
+name: CI and Release
+
+on:
+  push:
+    branches:
+      - master
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hexcomp-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Tests / ${{ matrix.os }} / Python ${{ matrix.python-version }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python-version: "3.10"
+          - os: ubuntu-latest
+            python-version: "3.14"
+          - os: windows-latest
+            python-version: "3.10"
+          - os: windows-latest
+            python-version: "3.14"
+          - os: macos-latest
+            python-version: "3.14"
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Compile Python sources
+        run: python -m compileall -q hexcomp tests main.py
+
+      - name: Run analyzer tests
+        run: python -m unittest discover -s tests -v
+
+  build-windows:
+    name: Build Windows executable
+    needs: tests
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements-build.txt
+
+      - name: Upgrade pip
+        run: python -m pip install --upgrade pip
+
+      - name: Install build dependencies
+        run: python -m pip install -r requirements-build.txt
+
+      - name: Validate release tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_NAME -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$') {
+            throw "Invalid release tag '$env:GITHUB_REF_NAME'. Use vMAJOR.MINOR.PATCH, optionally followed by a prerelease suffix."
+          }
+
+      - name: Build one-file executable
+        run: python -m PyInstaller --noconfirm --clean Hexcomp.spec
+
+      - name: Verify executable and write SHA-256 checksum
+        shell: pwsh
+        run: |
+          $exe = "dist/Hexcomp.exe"
+          if (-not (Test-Path $exe -PathType Leaf)) {
+            throw "PyInstaller did not produce dist/Hexcomp.exe"
+          }
+
+          $file = Get-Item $exe
+          if ($file.Length -le 0) {
+            throw "The generated executable is empty."
+          }
+
+          $hash = (Get-FileHash -Path $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  Hexcomp.exe" | Set-Content -Path "dist/SHA256SUMS.txt" -Encoding ascii
+          Write-Host "Built $($file.Length) bytes"
+          Write-Host "SHA-256: $hash"
+
+      - name: Upload Windows build
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: Hexcomp-windows-x64
+          path: |
+            dist/Hexcomp.exe
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: build-windows
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download Windows build
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: Hexcomp-windows-x64
+          path: release-assets
+
+      - name: Publish release and attach executable
+        uses: softprops/action-gh-release@v3.0.5
+        with:
+          name: Hexcomp ${{ github.ref_name }}
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          fail_on_unmatched_files: true
+          files: |
+            release-assets/Hexcomp.exe
+            release-assets/SHA256SUMS.txt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

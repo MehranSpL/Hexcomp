@@ -7,7 +7,7 @@ if not exist ".venv\Scripts\python.exe" (
     if errorlevel 1 goto failed
 )
 
-".venv\Scripts\python.exe" -m pip install --disable-pip-version-check --upgrade -r requirements-build.txt
+".venv\Scripts\python.exe" -m pip install --disable-pip-version-check --upgrade -r requirements-auto-py-to-exe.txt
 if errorlevel 1 goto failed
 
 ".venv\Scripts\python.exe" -m auto_py_to_exe
